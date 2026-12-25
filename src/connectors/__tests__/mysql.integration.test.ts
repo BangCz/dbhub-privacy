@@ -155,14 +155,17 @@ class MySQLIntegrationTest extends IntegrationTestBase<MySQLTestContainer> {
 // Create the test suite
 const mysqlTest = new MySQLIntegrationTest();
 
+// 启动和清理都要等待 Docker 完成容器操作，使用同一时限，避免清理被默认的 10 秒中断。
+const MYSQL_CONTAINER_TIMEOUT_MS = 120_000;
+
 describe('MySQL Connector Integration Tests', () => {
   beforeAll(async () => {
     await mysqlTest.setup();
-  }, 120000);
+  }, MYSQL_CONTAINER_TIMEOUT_MS);
 
   afterAll(async () => {
     await mysqlTest.cleanup();
-  });
+  }, MYSQL_CONTAINER_TIMEOUT_MS);
 
   // Include all common tests
   mysqlTest.createConnectionTests();
