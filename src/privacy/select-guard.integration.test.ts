@@ -1,4 +1,6 @@
-import { afterAll, beforeAll, describe, expect, it } from "vitest";
+import { setTimeout as delay } from "node:timers/promises";
+import { afterAll, beforeAll, describe, expect, it, vi } from "vitest";
+import oracledb from "oracledb";
 import { PostgreSqlContainer, type StartedPostgreSqlContainer } from "@testcontainers/postgresql";
 import { OracleDbContainer, type StartedOracleDbContainer } from "@testcontainers/oraclefree";
 import { PostgresConnector } from "../connectors/postgres/index.js";
@@ -19,6 +21,9 @@ async function verify(connector: Connector, dsn: string, schema: string, table: 
     {}
   );
   await connector.disconnect();
+
+  // 仅在 Oracle 测试建表和建视图后跨过一秒，避免只读快照与对象 DDL 落在同一秒。
+  if (connector.id === "oracle") await delay(1_000);
 
   await connector.connect(dsn, undefined, { privacy: privacy(schema, table) });
   const safe = await connector.executeSQL(
@@ -70,6 +75,21 @@ describe("Oracle privacy connector", () => {
   });
   it("guards real table and view output", async () => {
     const dsn = `oracle://test:test@${container.getHost()}:${container.getPort()}/${container.getDatabase()}`;
-    await verify(new OracleConnector(), dsn, "TEST", "PRIVACY_PEOPLE");
+    // 驱动在运行时导出 Connection 类，类型声明只提供接口。监听真实调用，保留隐私模式的错误脱敏。
+    const driver = oracledb as typeof oracledb & { Connection: { prototype: oracledb.Connection } };
+    const execute = vi.spyOn(driver.Connection.prototype, "execute");
+    try {
+      await verify(new OracleConnector(), dsn, "TEST", "PRIVACY_PEOPLE");
+    } catch (error) {
+      // 仅报告首个驱动错误的标准编号，不输出 SQL、绑定值或原始错误内容。
+      const failure = execute.mock.settledResults.find(result => result.type === "rejected");
+      const code = failure?.value?.code;
+      if (typeof code === "string" && /^(?:ORA-\d{5}|NJS-\d{3}|DPI-\d{4})$/.test(code)) {
+        console.error("Oracle privacy integration test:", code);
+      }
+      throw error;
+    } finally {
+      execute.mockRestore();
+    }
   }, 120_000);
 });

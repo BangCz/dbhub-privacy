@@ -15,10 +15,10 @@ This is **not** a complete inference-prevention system. Protected columns may st
 
 ## Quick start
 
-Node.js 22.5.0 or newer is required. To run the published `1.0.0` release:
+Node.js 22.5.0 or newer is required. To run the published `1.0.1` release:
 
 ```bash
-npx -y @czbang/dbhub-privacy@1.0.0 --transport stdio --config /path/outside/repo/dbhub.toml
+npx -y @czbang/dbhub-privacy@1.0.1 --transport stdio --config /path/outside/repo/dbhub.toml
 ```
 
 For local development, install dependencies, build this repository, and launch the **local build**:

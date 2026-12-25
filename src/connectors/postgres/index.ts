@@ -26,6 +26,7 @@ import { splitSQLStatements } from "../../utils/sql-parser.js";
 import { FailedToReadCertificate } from "./failed-to-read-certificate.js";
 import { postgresTypeParsers } from "./type-parsers.js";
 import { closeQuietly } from "../../utils/resource-cleanup.js";
+import { classifyConnectionError } from "../../utils/error-classifier.js";
 import { SelectGuard, PrivacyError, type Relation } from "../../privacy/select-guard.js";
 import type { PrivacyConfig } from "../../types/config.js";
 
@@ -169,6 +170,9 @@ export class PostgresConnector implements Connector {
 
   private pool: pg.Pool | null = null;
 
+  // 元数据检查会隐藏驱动异常，按借出的连接记录断连原因，避免误报为隐私校验失败。
+  private readonly connectionFailures = new WeakMap<pg.PoolClient, Error>();
+
   // Source ID is set by ConnectorManager after cloning
   private sourceId: string = "default";
 
@@ -217,6 +221,23 @@ export class PostgresConnector implements Connector {
       }
 
       this.pool = new Pool(poolConfig);
+
+      // pg-pool 借出连接时会移除空闲监听。此时断连会同时拒绝查询并触发客户端 error 事件。
+      const { sourceId, connectionFailures } = this;
+      function onClientError(this: pg.PoolClient, error: NodeJS.ErrnoException) {
+        // 只保留已识别的网络错误码，不记录驱动原文、SQL 或连接参数。
+        const code = classifyConnectionError(error, "postgres", sourceId)?.code === "SOURCE_UNREACHABLE"
+          ? error.code : undefined;
+        const failure = new Error("PostgreSQL 连接中断，无法确认本次请求结果");
+        connectionFailures.set(this, Object.assign(failure, { code }));
+        console.error(`PostgreSQL client (source "${sourceId}"): connection lost`, code ?? "UNKNOWN");
+      }
+      this.pool.on("acquire", client => client.on("error", onClientError));
+      // 归还后由 pg-pool 接管空闲错误并丢弃失效连接，不能重复监听或重放请求。
+      this.pool.on("release", (_error, client) => {
+        client.off("error", onClientError);
+        connectionFailures.delete(client);
+      });
 
       // pg-pool re-emits an idle client's error (server restart, failover,
       // idle-timeout close) as an 'error' event on the pool. Without a listener
@@ -823,6 +844,8 @@ export class PostgresConnector implements Connector {
         return { resultSets };
       }
     } catch (error) {
+      const connectionFailure = this.connectionFailures.get(client);
+      if (connectionFailure) throw connectionFailure;
       if (this.privacyConfig && !(error instanceof PrivacyError)) {
         throw new PrivacyError("PRIVACY_QUERY_UNSUPPORTED", "查询执行失败；隐私模式不回显数据库错误详情");
       }

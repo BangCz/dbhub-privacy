@@ -81,6 +81,66 @@ describe("pool 'error' listener", () => {
     await connector.disconnect();
   });
 
+  it("guards only checked-out PostgreSQL clients without stacking or removing other listeners", async () => {
+    const connector = new PostgresConnector();
+    await connector.connect("postgres://u:p@localhost:5432/db");
+    const client = new EventEmitter();
+    const otherListener = vi.fn();
+    client.on("error", otherListener);
+
+    // pg-pool removes its idle listener after acquire and restores it before release.
+    for (let i = 0; i < 3; i++) {
+      pgPool.emit("acquire", client);
+      expect(client.listenerCount("error")).toBe(2);
+      pgPool.emit("release", undefined, client);
+      expect(client.listeners("error")).toEqual([otherListener]);
+    }
+    await connector.disconnect();
+  });
+
+  it.each([
+    { phase: "metadata", code: "ECONNRESET" },
+    { phase: "statement", code: "ECONNRESET" },
+    { phase: "statement", code: undefined },
+  ])("keeps PostgreSQL usable after a disconnect during $phase ($code)", async ({ phase, code }) => {
+    const connector = new PostgresConnector();
+    await connector.connect("postgres://u:p@localhost:5432/db", undefined, {
+      privacy: { enabled: true, blocked_columns: [] },
+    });
+    const drop = Object.assign(new Error("private driver details"), { code });
+    const client = Object.assign(new EventEmitter(), {
+      release: vi.fn(() => pgPool.emit("release", undefined, client)),
+      query: vi.fn(async (sql: string) => {
+        if (sql.includes("pg_get_viewdef") || sql.startsWith("SELECT 1")) {
+          client.emit("error", drop);
+          throw drop;
+        }
+        return { rows: [] };
+      }),
+    });
+    pgPool.connect.mockImplementationOnce(async () => {
+      pgPool.emit("acquire", client);
+      return client;
+    });
+
+    const sql = phase === "metadata" ? "SELECT id FROM items" : "SELECT 1";
+    await expect(connector.executeSQL(sql, { readonly: true })).rejects.toMatchObject({
+      message: "PostgreSQL 连接中断，无法确认本次请求结果",
+      code,
+    });
+    expect(consoleError).toHaveBeenCalledTimes(1);
+    expect(consoleError.mock.calls[0][1]).toBe(code ?? "UNKNOWN");
+    expect(consoleError.mock.calls[0].join(" ")).not.toContain(drop.message);
+    expect(client.release).toHaveBeenCalledTimes(1);
+    expect(client.listenerCount("error")).toBe(0);
+    expect(pgPool.connect).toHaveBeenCalledTimes(2); // Startup probe and one attempt, no replay.
+
+    const next = { query: vi.fn().mockResolvedValue({ rows: [] }), release: vi.fn() };
+    pgPool.connect.mockResolvedValueOnce(next);
+    await expect(connector.executeSQL("SELECT 1", { readonly: true })).resolves.toBeDefined();
+    await connector.disconnect();
+  });
+
   it("PostgreSQL log line names the source", async () => {
     const connector = new PostgresConnector();
     (connector as any).sourceId = "prod_pg";

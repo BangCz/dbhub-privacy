@@ -15,10 +15,10 @@
 
 ## 快速开始
 
-需要 Node.js 22.5.0 或更新版本。使用已发布的 `1.0.0`：
+需要 Node.js 22.5.0 或更新版本。使用已发布的 `1.0.1`：
 
 ```bash
-npx -y @czbang/dbhub-privacy@1.0.0 --transport stdio --config /path/outside/repo/dbhub.toml
+npx -y @czbang/dbhub-privacy@1.0.1 --transport stdio --config /path/outside/repo/dbhub.toml
 ```
 
 开发本仓库时，也可以安装依赖并使用**本地构建产物**启动：
